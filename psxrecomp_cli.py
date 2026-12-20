@@ -730,11 +730,10 @@ def _build_recompiler_targets(
 def framework_root(project_root: Path) -> Path:
     """Directory containing bios/*.toml and recompiler/ (usually …/psxrecomp)."""
     cand = project_root / "psxrecomp"
-    if (cand / "bios" / "OpenBIOS.toml").is_file() or (
-        (cand / "bios").is_dir() and (cand / "recompiler").is_dir()
-    ):
-        if (cand / "bios").is_dir():
-            return cand
+    if (cand / "bios").is_dir() and (cand / "recompiler" / "CMakeLists.txt").is_file():
+        return cand
+    # A title outside the engine checkout (several titles sharing one engine)
+    # has only the BIOS profiles ensure_framework copied: use the running engine.
     if (ROOT / "bios").is_dir() and (ROOT / "recompiler").is_dir():
         return ROOT
     return cand
