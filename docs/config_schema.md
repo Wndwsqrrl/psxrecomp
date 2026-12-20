@@ -854,6 +854,26 @@ game temporarily produces no audio and can therefore crackle on affected
 titles. The title supplies the default; the General Settings audio-buffer
 preference can override it in the player's `settings.toml`.
 
+## Launcher block (`[launcher]`)
+
+```toml
+[launcher]
+open_at_start = false     # default true
+quick_controls = true     # default false
+```
+
+With `open_at_start = false` an ordinary start boots straight into the game.
+The first start, or one whose remembered disc image is gone, says which disc it
+needs and opens the system file picker. The choice is remembered in `disc.cfg`.
+A start like this still counts as a person's, so a refusal shows its message
+box. `--launcher` opens the launcher.
+
+`quick_controls` shows the Quick Mods card on the launcher dashboard.
+
+`--mod-feature <package>/<feature>=on|off` switches a mod feature from the
+command line, for starts that do not go through the launcher. It can be
+repeated. The choice is saved in `mods/state.toml`, as a launcher change is.
+
 ## Video Block
 
 Runtime video defaults live in `[video]`:

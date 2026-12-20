@@ -1637,6 +1637,7 @@ static int           g_render_thread = 0;
 static bool          g_launcher_vulkan_available = false;
 static bool          g_offer_render_pipeline = true;
 static bool          g_launcher_quick_controls = false;  /* game.toml [launcher] quick_controls */
+static bool          g_launcher_open_at_start = true;    /* game.toml [launcher] open_at_start */
 static int           g_render_thread_frames = 2;
 /* [video] frame_generation (docs/FRAME_GENERATION.md), with the render thread. */
 static int           g_frame_generation = 0; /* retired legacy presentation */
@@ -3757,6 +3758,29 @@ static std::filesystem::path resolve_bios_for_runtime(const char* requested,
         "This build accepts: " + bios_accepted_images() + ".");
     return {};
 
+}
+
+/* [launcher] open_at_start = false: no launcher explains the file picker that
+ * opens when no disc is known yet, so say what to choose first. */
+static void introduce_first_disc_choice(const std::filesystem::path& config_disc,
+                                        const char* disc_override, const char* argv0) {
+    std::error_code ec;
+    if (disc_override && disc_override[0]) return;
+    if (!config_disc.empty() &&
+        (std::filesystem::exists(config_disc, ec) ||
+         !resolve_existing_runtime_path(config_disc.string().c_str(), argv0).empty())) return;
+    std::filesystem::path cached = read_cached_path(argv0, "disc.cfg");
+    const bool moved = !cached.empty();
+    if (moved) {
+        cached = resolve_persisted_disc_path(cached, exe_dir_from_argv(argv0));
+        if (std::filesystem::exists(cached, ec)) return;
+    }
+    launcher_info(s_picker_game_name.c_str(),
+        (moved ? "Your disc image is no longer where it was:\n" + psx_path::utf8(cached) +
+                 "\n\nChoose it again to play."
+               : "To play, choose your own disc image of " + s_picker_game_name + ".") +
+        "\n\nPick the .cue file and keep its .bin file in the same folder. "
+        "Your choice is remembered, so the next start goes straight into the game.");
 }
 
 static std::filesystem::path resolve_disc_for_runtime(const std::filesystem::path& config_disc,
@@ -20199,6 +20223,8 @@ int main(int argc, char** argv) {
      * PSX_NO_LAUNCHER env) forces it off. --launcher wins if both are given. */
     bool        force_launcher    = false;
     bool        force_no_launcher = false;
+    struct CliModFeature { std::string package, feature; bool enabled; };
+    std::vector<CliModFeature> cli_mod_features;  /* --mod-feature */
     /* --game-mode / --no-game-mode (game_mode.h): -1 = detect. */
     int         cli_game_mode     = -1;
     bool        cli_launcher_disc_check = false;
@@ -20253,6 +20279,7 @@ int main(int argc, char** argv) {
      *   --renderer <name>   override the renderer: software|opengl|vulkan
      *   --launcher          force the GUI launcher (overrides skip_launcher)
      *   --no-launcher       skip the GUI launcher (boot straight in)
+     *   --mod-feature P/F=on|off  switch feature F of mod package P; saved, repeatable
      *   --headless          skip SDL window/audio; use TCP screenshots/state
      *   --hidden-window     full presenter in a never-shown window (TCP-driven
      *                       tests of interpolation / render passes)
@@ -20322,6 +20349,18 @@ int main(int argc, char** argv) {
 #else
             setenv("RECOMP_LAUNCHER_PREGAME", "1", 1);
 #endif
+        } else if (std::strcmp(argv[i], "--mod-feature") == 0 && i + 1 < argc) {
+            const std::string value = argv[++i];
+            const auto slash = value.find('/');
+            const auto equals = value.rfind('=');
+            const std::string state = equals == std::string::npos ? "" : value.substr(equals + 1);
+            if (slash == std::string::npos || slash == 0 || equals == std::string::npos ||
+                equals < slash + 2 || (state != "on" && state != "off")) {
+                std::fprintf(stderr, "--mod-feature requires package/feature=on|off\n");
+                return 2;
+            }
+            cli_mod_features.push_back({value.substr(0, slash),
+                value.substr(slash + 1, equals - slash - 1), state == "on"});
         } else if (std::strcmp(argv[i], "--no-launcher") == 0) {
             force_no_launcher = true;
         } else if (std::strcmp(argv[i], "--game-mode") == 0) {
@@ -20799,6 +20838,7 @@ int main(int argc, char** argv) {
             g_offer_render_pipeline = gc.runtime.video_offer_render_pipeline;
             g_offer_frame_interpolation=gc.runtime.video_offer_frame_interpolation;
             g_launcher_quick_controls = gc.runtime.launcher_quick_controls;
+            g_launcher_open_at_start = gc.runtime.launcher_open_at_start;
             g_frame_generation = 0; /* retired legacy presentation */
             g_frame_generation_method = gc.runtime.video_frame_generation_method;
             /* [timing] guest_cycle_scale is a title constant from game.toml
@@ -21764,6 +21804,11 @@ int main(int argc, char** argv) {
                 game_entry_pc, text_guard_exe_path, &mod_error)) {
             std::fprintf(stderr, "psxrecomp: mods unavailable: %s\n",
                          mod_error.c_str());
+        } else for (const CliModFeature& f : cli_mod_features) {
+            const int ok = psx_mod_feature_enable(f.package.c_str(), f.feature.c_str(), f.enabled);
+            std::fprintf(ok ? stdout : stderr, "psxrecomp: --mod-feature %s/%s=%s%s\n",
+                         f.package.c_str(), f.feature.c_str(), f.enabled ? "on" : "off",
+                         ok ? "" : " could not be applied");
         }
     }
 
@@ -21873,6 +21918,9 @@ int main(int argc, char** argv) {
      * --no-launcher, or the persisted [launcher] skip_launcher setting — unless
      * --launcher forces it back on (mirrors snesrecomp's SkipLauncher / --launcher).
      * This removes the dismiss-the-launcher round-trip for scripted/debug runs. */
+    /* The title starts in the game (game.toml [launcher] open_at_start). Set
+     * after s_start_interactive, so a person's start still gets its messages. */
+    if (!g_launcher_open_at_start && !force_launcher) force_no_launcher = true;
     /* Game Mode (Steam Deck / gamescope, game_mode.h): straight into the
      * game, fullscreen, once a disc is set up; the first run keeps the
      * launcher so the player can pick their disc. --launcher still wins. */
@@ -22765,6 +22813,8 @@ int main(int argc, char** argv) {
     } else if (game_config_path || disc_override_path || !resolved_disc.empty()) {
         /* The disc check shows its own box for an image it cannot open or
          * that lacks its .sbi; a cancelled picker shows none. */
+        if (!g_launcher_open_at_start)
+            introduce_first_disc_choice(resolved_disc, disc_override_path, argv[0]);
         const unsigned disc_messages = s_player_message_seq;
         resolved_disc = resolve_disc_for_runtime(
             resolved_disc, disc_override_path, game_id, argv[0]);

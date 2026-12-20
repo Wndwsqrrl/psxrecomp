@@ -710,6 +710,9 @@ struct RuntimeConfig {
     // [launcher] quick_controls: show the Quick Mods card next to the memory
     // cards on the launcher dashboard. Off by default.
     bool                  launcher_quick_controls = false;
+    // [launcher] open_at_start = false: an ordinary start boots straight into
+    // the game. --launcher still opens the launcher.
+    bool                  launcher_open_at_start = true;
 
     // texture_window_batching: OpenGL only. Let textured primitives with
     // different GP0(E2h) texture windows share one draw (the window rides in

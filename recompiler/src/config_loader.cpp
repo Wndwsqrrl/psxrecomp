@@ -1331,6 +1331,9 @@ static RuntimeConfig parse_runtime_block(const toml::value& cfg, const fs::path&
         if (launcher.contains("quick_controls")) {
             rt.launcher_quick_controls = toml::find<bool>(launcher, "quick_controls");
         }
+        if (launcher.contains("open_at_start")) {
+            rt.launcher_open_at_start = toml::find<bool>(launcher, "open_at_start");
+        }
     }
 
     // Optional [audio] block.
