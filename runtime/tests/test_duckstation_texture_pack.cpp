@@ -313,6 +313,43 @@ void reload_tracking(const fs::path& root) {
     check(duck_texture_pack_match(second.get(),&q,&match) == HD_TEXTURE_LOOKUP_FOUND,"destination invalidation leaves original tracker intact");
 }
 
+void savestate_tracking(const fs::path& root) {
+    std::vector<uint16_t> vram(1024*512); place(vram,66,257,4,words(8));
+    png(root/"replacements"/"texupload-C16-000CA76CB9B329DC-4x2-2-0-2x2.png");
+    auto saved = create(root); DuckTextureMatch match{}; auto q = query(vram,64,256,2,4,5,1,2);
+    duck_texture_pack_track_upload(saved.get(),66,257,4,2,vram.data(),vram.size());
+    uint8_t* state = nullptr; size_t size = 0;
+    check(duck_texture_pack_tracking_state_save(saved.get(),&state,&size) == 1 && state && size > 16,"upload residency serializes");
+    auto fresh = create(root);
+    check(duck_texture_pack_match(fresh.get(),&q,&match) == HD_TEXTURE_LOOKUP_NONE,"fresh session knows no upload");
+    check(duck_texture_pack_tracking_state_load(fresh.get(),state,size,vram.data(),vram.size()) == 1,"upload residency restores");
+    check(duck_texture_pack_match(fresh.get(),&q,&match) == HD_TEXTURE_LOOKUP_FOUND,"restored upload matches without a new upload");
+    check(!duck_texture_pack_tracking_state_load(fresh.get(),state,size-1,vram.data(),vram.size()),"truncated residency refused");
+    state[16+8] ^= 0xff; state[16+9] ^= 0xff; /* source x outside VRAM */
+    check(!duck_texture_pack_tracking_state_load(fresh.get(),state,size,vram.data(),vram.size()),"invalid rectangle refused");
+    check(duck_texture_pack_match(fresh.get(),&q,&match) == HD_TEXTURE_LOOKUP_FOUND,"refused residency leaves the tracker unchanged");
+    std::free(state); state = nullptr;
+    duck_texture_pack_invalidate(fresh.get(),66,257,4,2);
+    check(duck_texture_pack_match(fresh.get(),&q,&match) == HD_TEXTURE_LOOKUP_NONE,"a later write retires a restored upload");
+    /* An upload split by a write: the surviving part is restored, and its
+     * missing original words are never dumped. */
+    config(root/"split","MaxVRAMWriteSplits: 4\nDumpTextureWidthThreshold: 1\nDumpTextureHeightThreshold: 1\nDumpC16Textures: true\n");
+    png(root/"split"/"replacements"/"texupload-C16-000CA76CB9B329DC-4x2-2-0-2x2.png");
+    auto split = create(root/"split");
+    duck_texture_pack_track_upload(split.get(),66,257,4,2,vram.data(),vram.size());
+    vram[257*1024+66] ^= 1; duck_texture_pack_invalidate(split.get(),66,257,1,2);
+    const int before = duck_texture_pack_match(split.get(),&q,&match);
+    check(before == HD_TEXTURE_LOOKUP_FOUND,"surviving half of a split upload matches");
+    check(duck_texture_pack_tracking_state_save(split.get(),&state,&size) == 1,"split residency serializes");
+    auto cold = create(root/"split");
+    check(duck_texture_pack_tracking_state_load(cold.get(),state,size,vram.data(),vram.size()) == 1 &&
+          duck_texture_pack_match(cold.get(),&q,&match) == before,"split residency restores its surviving half");
+    char error[512]{};
+    check(duck_texture_pack_dump_draw(cold.get(),&q,0,error,sizeof(error)) == HD_TEXTURE_LOOKUP_NONE,"overwritten original is not dumped");
+    flush(cold.get()); check(dumps(root/"split").empty(),"no dump is fabricated from overwritten words");
+    std::free(state);
+}
+
 void palettes(const fs::path& root) {
     std::vector<uint16_t> vram(1024*512); place(vram,128,0,1,words(2));
     place(vram,1008,400,16,words(16));
@@ -716,7 +753,7 @@ int main(int argc, char** argv) {
     const fs::path root = fs::temp_directory_path()/fs::u8path("psx-duck-texture-\xCE\xA9-"+
         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     try {
-        fixed_hash_vectors(); names(); page_and_decode(root/"page"); upload(root/"upload"); reload_tracking(root/"reload");
+        fixed_hash_vectors(); names(); page_and_decode(root/"page"); upload(root/"upload"); reload_tracking(root/"reload"); savestate_tracking(root/"savestate");
         palettes(root/"palettes"); st_alias_duplicates(root/"keys"); failed_payloads(root/"invalid"); dumping(root/"dump");
         official_binary_oracle(root/"official-oracle"); defaults_and_options(root/"defaults");
         immutable_palettes_and_pages(root/"snapshots"); split_coalesce_copy_parts(root/"lifecycle"); copied_pack_ownership(root/"ownership");

@@ -14,6 +14,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <filesystem>
@@ -52,6 +53,9 @@ constexpr size_t kMaxSnapshots = 64u * 1024u * 1024u;
 constexpr size_t kMaxPaletteRecords = 8192;
 constexpr size_t kMaxDumpBytes = 32u * 1024u * 1024u;
 constexpr size_t kMaxParts = 64;
+constexpr uint32_t kTrackingMagic = 0x53545544u; /* "DUTS" */
+constexpr uint32_t kTrackingVersion = 1;
+constexpr size_t kTrackingHeader = 16, kTrackingSource = 20, kTrackingUpload = 16;
 
 void error_text(char* dest, size_t capacity, const std::string& text) {
     if (dest && capacity) std::snprintf(dest, capacity, "%s", text.c_str());
@@ -157,6 +161,7 @@ struct Observation {
 struct Source {
     Rect rect{};
     uint64_t hash = 0;
+    /* Empty when a savestate restored an upload that was partly overwritten. */
     std::vector<uint16_t> words;
     std::vector<Observation> records;
     DuckTexturePack* dump_owner = nullptr;
@@ -945,6 +950,83 @@ int duck_texture_pack_copy_tracking(DuckTexturePack* destination, const DuckText
         return 1;
     } catch (...) { return 0; }
 }
+int duck_texture_pack_tracking_state_save(const DuckTexturePack* p, uint8_t** data, size_t* size) {
+    if (data) *data = nullptr;
+    if (size) *size = 0;
+    if (!p || !data || !size) return 0;
+    try {
+        std::vector<const Source*> sources;
+        std::unordered_map<const Source*,uint32_t> index;
+        for (const auto& upload : p->uploads)
+            if (index.emplace(upload.source.get(),uint32_t(sources.size())).second) sources.push_back(upload.source.get());
+        std::vector<uint8_t> wire;
+        wire.reserve(kTrackingHeader+sources.size()*kTrackingSource+p->uploads.size()*kTrackingUpload);
+        const auto put = [&](uint64_t value, unsigned bytes) {
+            for (unsigned i = 0; i < bytes; ++i) wire.push_back(uint8_t(value>>(8*i)));
+        };
+        const auto put_rect = [&](const Rect& r) { put(r.x,2); put(r.y,2); put(r.w,2); put(r.h,2); };
+        put(kTrackingMagic,4); put(kTrackingVersion,4); put(sources.size(),4); put(p->uploads.size(),4);
+        for (const Source* source : sources) { put(source->hash,8); put_rect(source->rect); put(source->used ? 1 : 0,4); }
+        for (const auto& upload : p->uploads) { put(index.at(upload.source.get()),4); put_rect(upload.active); put(upload.splits,4); }
+        auto* output = static_cast<uint8_t*>(std::malloc(wire.size()));
+        if (!output) return 0;
+        std::memcpy(output,wire.data(),wire.size());
+        *data = output; *size = wire.size();
+        return 1;
+    } catch (...) { return 0; }
+}
+int duck_texture_pack_tracking_state_load(DuckTexturePack* p, const uint8_t* data, size_t size,
+                                          const uint16_t* vram, size_t count) {
+    if (!p || !data || size < kTrackingHeader || !vram || count < kWords) return 0;
+    const uint8_t* at = data;
+    const auto take = [&](unsigned bytes) {
+        uint64_t value = 0;
+        for (unsigned i = 0; i < bytes; ++i) value |= uint64_t(*at++)<<(8*i);
+        return value;
+    };
+    const auto take_rect = [&] {
+        Rect r{}; r.x = unsigned(take(2)); r.y = unsigned(take(2)); r.w = unsigned(take(2)); r.h = unsigned(take(2)); return r;
+    };
+    if (take(4) != kTrackingMagic || take(4) != kTrackingVersion) return 0;
+    const size_t source_count = size_t(take(4)), upload_count = size_t(take(4));
+    if (source_count > kMaxUploads || upload_count > kMaxUploads ||
+        size != kTrackingHeader+source_count*kTrackingSource+upload_count*kTrackingUpload) return 0;
+    try {
+        std::deque<std::shared_ptr<Source>> sources;
+        std::vector<Upload> uploads; uploads.reserve(upload_count);
+        size_t bytes = 0;
+        for (size_t i = 0; i < source_count; ++i) {
+            auto source = std::make_shared<Source>(); source->dump_owner = p;
+            source->hash = take(8); source->rect = take_rect();
+            const uint64_t used = take(4); source->used = used != 0;
+            const Rect r = source->rect;
+            if (!valid_rect(r) || used > 1) return 0;
+            const size_t words = size_t(r.w)*r.h;
+            if (bytes+words*sizeof(uint16_t) <= p->snapshot_budget &&
+                duck_texture_hash_rect(vram,count,uint16_t(r.x),uint16_t(r.y),uint16_t(r.w),uint16_t(r.h)) == source->hash) {
+                source->words.resize(words);
+                for (unsigned y = 0; y < r.h; ++y)
+                    std::copy_n(vram+(r.y+y)*1024+r.x,r.w,source->words.data()+size_t(y)*r.w);
+                bytes += words*sizeof(uint16_t);
+            }
+            sources.push_back(std::move(source));
+        }
+        std::vector<bool> referenced(source_count);
+        for (size_t i = 0; i < upload_count; ++i) {
+            const size_t source = size_t(take(4)); const Rect active = take_rect(); const unsigned splits = unsigned(take(4));
+            if (source >= source_count || !valid_rect(active) || !contains(sources[source]->rect,active)) return 0;
+            referenced[source] = true;
+            uploads.push_back({sources[source],active,splits});
+        }
+        if (std::find(referenced.begin(),referenced.end(),false) != referenced.end()) return 0;
+        if (duck_texture_pack_flush_dumps(p,nullptr,0) < 0) return 0;
+        p->uploads.swap(uploads); p->sources.swap(sources); p->pages.clear();
+        p->snapshot_bytes = bytes; p->palette_records = 0;
+        p->copy_updates.clear(); p->copy_pending = false;
+        p->rect_cache.clear(); p->match_cache.clear(); ++p->revision;
+        return 1;
+    } catch (...) { return 0; }
+}
 int duck_texture_pack_track_upload(DuckTexturePack* p, uint16_t x, uint16_t y, uint16_t w, uint16_t h,
                                   const uint16_t* vram, size_t count) {
     if (!p) return 0;
@@ -1284,6 +1366,7 @@ int duck_texture_pack_dump_draw(DuckTexturePack* p, const HdTextureDrawQuery* q,
         if (!p->config.dump_texture_pages) {
             for (const auto& upload : p->uploads) {
                 const Rect observed = intersection(upload.active,rect);
+                if (upload.source->words.empty()) continue;
                 if (observed.w && observed.h) changed |= record_usage(*p,*upload.source,observed,*q,st != 0);
             }
         } else {

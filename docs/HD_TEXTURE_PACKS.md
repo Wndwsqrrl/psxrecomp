@@ -91,14 +91,15 @@ A savestate load or rewind restages VRAM; Beetle-keyed
 upload rectangles already seen in the session are then re-admitted when their
 restored words still hash to the same key. That re-hash is bounded: at most
 256 rectangles covering at most one VRAM's worth of words (about 1 MiB of
-CRC per load or rewind step, oldest dropped first). Saving a state also writes the Beetle-format upload
-residency beside the slot (`*.hdres`, host metadata only, never in the `.pst`).
+CRC per load or rewind step, oldest dropped first). Saving a state also writes the upload
+residency (Beetle-format or DuckStation `texupload`) beside the slot (`*.hdres`, host metadata only, never in the `.pst`).
 Loading that slot restores it when the restored VRAM is exactly the VRAM it
-was saved with and the same pack is active (the sidecar carries a CRC of the
-whole native VRAM and the pack's identity, a hash of its replacement keys),
-so a HUD uploaded once per race keeps its replacement. Other loads (no
-sidecar, a different pack, DuckStation `texupload` names, rewind or netplay
-states) need fresh texture uploads from the game before upload-based
+was saved with (the sidecar carries a CRC of the whole native VRAM), so a HUD
+uploaded once per race keeps its replacement. A Beetle-format sidecar also
+needs the same active pack (its identity, a hash of its replacement keys);
+DuckStation identities are content hashes and apply to any such pack. Rewind
+keeps the same residency with each step. Other loads (no sidecar, a different
+pack format, or netplay states) need fresh texture uploads from the game before upload-based
 replacements match again; page-based matching remains available. See [DuckStation texture format notes](DUCKSTATION_TEXTURE_FORMAT.md)
 for the exact supported filenames, hashing, alpha behavior, and limitations.
 

@@ -475,6 +475,7 @@ extern "C" void gpu_hd_textures_end_copy(void) {
 namespace {
 constexpr uint32_t kResidencyMagic = 0x52444850u; /* "PHDR" */
 constexpr uint32_t kResidencyVersion = 2u;   /* 2: + the pack's identity */
+constexpr uint32_t kResidencyVersionDuck = 3u; /* DuckStation upload identities */
 constexpr size_t kResidencyHeader = 16u;
 void put32(uint8_t* at, uint32_t v) { for (int i = 0; i < 4; ++i) at[i] = uint8_t(v >> (8 * i)); }
 uint32_t get32(const uint8_t* at) { uint32_t v = 0; for (int i = 0; i < 4; ++i) v |= uint32_t(at[i]) << (8 * i); return v; }
@@ -482,22 +483,31 @@ uint32_t get32(const uint8_t* at) { uint32_t v = 0; for (int i = 0; i < 4; ++i) 
 extern "C" int gpu_hd_textures_residency_save(uint8_t** data, size_t* size) {
     if (data) *data = nullptr;
     if (size) *size = 0;
-    if (!data || !size || !session || !session->beetle || !native_vram) return 0;
+    if (!data || !size || !session || !native_vram) return 0;
     uint8_t* tracking = nullptr; size_t tracking_size = 0;
-    if (!hd_texture_pack_tracking_state_save(session->beetle, &tracking, &tracking_size)) return 0;
+    if (!(session->beetle ? hd_texture_pack_tracking_state_save(session->beetle, &tracking, &tracking_size)
+                          : duck_texture_pack_tracking_state_save(session->duck, &tracking, &tracking_size))) return 0;
     uint8_t* out = static_cast<uint8_t*>(std::malloc(kResidencyHeader + tracking_size));
     if (!out) { std::free(tracking); return 0; }
-    put32(out, kResidencyMagic); put32(out + 4, kResidencyVersion);
+    put32(out, kResidencyMagic); put32(out + 4, session->beetle ? kResidencyVersion : kResidencyVersionDuck);
     put32(out + 8, hd_texture_crc32_words_le(native_vram, kVramWords));
-    put32(out + 12, hd_texture_pack_identity(session->beetle));
+    /* DuckStation identities are content hashes, valid for any such pack. */
+    put32(out + 12, session->beetle ? hd_texture_pack_identity(session->beetle) : 0u);
     if (tracking_size) std::memcpy(out + kResidencyHeader, tracking, tracking_size);
     std::free(tracking);
     *data = out; *size = kResidencyHeader + tracking_size;
     return 1;
 }
 extern "C" int gpu_hd_textures_residency_load(const uint8_t* data, size_t size) {
-    if (!data || size < kResidencyHeader || !session || !session->beetle || !native_vram) return 0;
-    if (get32(data) != kResidencyMagic || get32(data + 4) != kResidencyVersion) return 0;
+    if (!data || size < kResidencyHeader || !session || !native_vram) return 0;
+    if (get32(data) != kResidencyMagic) return 0;
+    if (!session->beetle) {
+        if (get32(data + 4) != kResidencyVersionDuck || get32(data + 12) != 0 ||
+            get32(data + 8) != hd_texture_crc32_words_le(native_vram, kVramWords)) return 0;
+        return duck_texture_pack_tracking_state_load(session->duck, data + kResidencyHeader,
+                                                     size - kResidencyHeader, native_vram, kVramWords);
+    }
+    if (get32(data + 4) != kResidencyVersion) return 0;
     /* Saved with another pack: its residency names other uploads. */
     if (get32(data + 12) != hd_texture_pack_identity(session->beetle)) return 0;
     if (get32(data + 8) != hd_texture_crc32_words_le(native_vram, kVramWords)) return 0;

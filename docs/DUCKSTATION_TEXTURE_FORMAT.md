@@ -137,9 +137,10 @@ within the configured incoming-write dimensions. Copies normally invalidate
 their destination; `ConvertCopiesToWrites` can refresh an existing destination
 source's original extent when its active region contains the copy. It does not
 clone the source identity. A same-session pack reload
-can copy intact upload identities into the newly indexed pack. Loading a
-savestate clears them; page matching remains available, while upload matching
-needs subsequent guest uploads. The module's rectangle and query caches must
+can copy intact upload identities into the newly indexed pack. A savestate slot
+keeps them in its `*.hdres` sidecar and restores them when the loaded VRAM is
+exactly the VRAM it was saved with; without that sidecar a load clears them, and
+upload matching needs subsequent guest uploads. The module's rectangle and query caches must
 be invalidated on every native VRAM write.
 
 The following cases use native rendering or report an unsupported-file/option

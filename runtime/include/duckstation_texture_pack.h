@@ -130,6 +130,18 @@ void duck_texture_pack_reset_tracking(DuckTexturePack* pack);
  * This is not a savestate restoration API. Strong replacement on success. */
 int duck_texture_pack_copy_tracking(DuckTexturePack* destination,
                                     const DuckTexturePack* source);
+/* Savestate residency: upload identities (rectangle and content hash) and
+ * their surviving regions as portable little-endian host metadata. No texels
+ * are stored, and identities do not depend on the pack. save allocates with
+ * malloc (caller frees). load has strong replacement semantics; the caller
+ * must first establish that vram is exactly the VRAM the state was saved
+ * with. Uploads already partly overwritten by then keep matching but are not
+ * dumped, because their original words are gone. */
+int duck_texture_pack_tracking_state_save(const DuckTexturePack* pack,
+                                          uint8_t** out_data, size_t* out_size);
+int duck_texture_pack_tracking_state_load(DuckTexturePack* pack,
+                                          const uint8_t* data, size_t size,
+                                          const uint16_t* vram, size_t count);
 /* Begin before changing native VRAM, end after PSX mask semantics. Default
  * copies invalidate destination identities. ConvertCopiesToWrites updates an
  * existing destination write's original extent when its active region covers
